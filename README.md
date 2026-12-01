@@ -21,10 +21,14 @@ CrossApp/
       Dto/                record-типи даних: ProductDto, StockBatchDto, ImportResult<T>
       Domain/             сутності з поведінкою: Product, StockBatch, BatchStatus (тиждень 4)
       Import/             імпортери CSV/JSON + DomainImport (DTO -> сутності)
-      Services/           StockService — правило «товар + його партії» (FIFO-видача)
+      Abstractions/       ICatalogStore — контракт сховища (тиждень 5)
+      Storage/            InMemoryCatalogStore, FileCatalogStore, CachingCatalogStore (тиждень 5)
+      Services/           CatalogService (тиждень 5); StockService — FIFO-видача (тиждень 4)
+      SampleData.cs       18 демонстраційних товарів
     Cli/                  консольний застосунок, точка входу
       Cli.csproj          ProjectReference -> ../Core/Core.csproj
-      Program.cs          лише виклик Core і форматування виводу
+      Program.cs          composition root + сценарії
+      StoreFactory.cs     фабрика сховища (дод. завдання 3 тижня 5)
 ```
 Напрямок залежності тільки один: **Cli → Core**. Core не знає про Cli, тому
 його без змін підключать Api (тиждень 10) і Blazor-клієнт (тиждень 12).
@@ -84,7 +88,7 @@ cd src/Cli/bin/Release/net10.0/osx-arm64/publish
 
 ## Імпорт даних (лабораторна 3)
 ```bash
-dotnet run --project src/Cli                         # data/sample.csv (з помилками)
+dotnet run --project src/Cli -- --import             # data/sample.csv (з помилками)
 dotnet run --project src/Cli -- data/valid.csv       # коректний файл без заголовка
 dotnet run --project src/Cli -- data/sample.json     # JSON-імпортер (за розширенням)
 dotnet run --project src/Cli -- --batches            # партії з data/batches.csv
@@ -151,6 +155,28 @@ dotnet run --project src/Cli -- --status                          # дод. 3: �
 Чому правило FIFO в сервісі, а не в сутності: партія не знає про інші партії товару, а товар не зберігає партій.
 Правило про сумарний доступний залишок охоплює кілька об'єктів, тому живе в `StockService`, який бачить їх усі;
 з тижня 5 сервіс отримуватиме товар і партії зі сховищ.
+
+## Сервісний шар і сховища (лабораторна 5)
+```bash
+dotnet run --project src/Cli                      # Сховище: InMemoryCatalogStore (дані зникають після виходу)
+dotnet run --project src/Cli -- --file            # Сховище: FileCatalogStore -> data/catalog.json
+dotnet run --project src/Cli -- --file --cache    # дод. 1: декоратор CachingCatalogStore поверх файлу
+dotnet run --project src/Cli -- --factory --file  # дод. 3: те саме через StoreFactory.Create(args)
+```
+
+- Інтерфейс: `Core.Abstractions.ICatalogStore` — `List()`, `GetById(id)`, `Add(item)`, `Update(item)`, `Remove(id)`.
+- Реалізації: `Core.Storage.InMemoryCatalogStore` (Dictionary + початкові дані `SampleData.Products()`)
+  і `Core.Storage.FileCatalogStore` (кеш у пам'яті, ліниве завантаження, запис JSON після кожної зміни).
+- Сервіс: `Core.Services.CatalogService(ICatalogStore store)` — `Add`, `Receive` (прихід), `Issue` (видача),
+  `ChangePrice`, `All`, `Find(id)`, `Find(Func<Product, bool>)` (дод. 2).
+- Схема залежностей: `Cli → CatalogService → ICatalogStore ← InMemoryCatalogStore | FileCatalogStore`.
+- Composition root — `src/Cli/Program.cs` (`RunStore`): лише тут є `new FileCatalogStore(...)` / `new InMemoryCatalogStore(...)`.
+- Файл: `Path.Combine(AppContext.BaseDirectory, "data", "catalog.json")`, тобто `src/Cli/bin/Debug/net10.0/data/catalog.json`;
+  формат — масив `ProductDto` (camelCase, кирилиця без екранування). Повторний запуск з `--file` бачить попередні записи.
+- До `Product` додано залишок `Quantity` і методи `RegisterArrival` / `Issue` (інваріанти: > 0, не більше залишку,
+  без приходу для знятого з продажу); `ProductDto` отримав необов'язкові `Quantity` та `IsDiscontinued`.
+- Сценарій відмови (дубль id, неіснуючий id, видача понад залишок) перехоплюється в Cli і друкується текстом без stack trace.
+- `Microsoft.Extensions.DependencyInjection` не підключено: DI ручний, через конструктор.
 
 ## Середовище
 .NET SDK 10.0, Windows 11 x64 / macOS (arm64)

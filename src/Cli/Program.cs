@@ -1,8 +1,11 @@
+using System.Text.Json;
 using Core;
+using Core.Abstractions;
 using Core.Dto;
 using Core.Domain;
 using Core.Import;
 using Core.Services;
+using Core.Storage;
 
 Console.OutputEncoding = System.Text.Encoding.UTF8;
 
@@ -11,6 +14,14 @@ if (args.Contains("--env"))
     EnvironmentReport env = EnvironmentInfo.Collect();
     Console.WriteLine($"{env.OsDescription} | {env.FrameworkDescription} | {env.ReportedRid} | {env.BuildNote}");
 }
+
+// Лабораторна 5 (типовий запуск): сервісний шар + сховище. Режими: без прапорців — пам'ять, --file — JSON-файл.
+// Імпорт тижня 3 запускається, якщо передано шлях до файлу, --import або --batches.
+string[] lab5Flags = ["--file", "--cache", "--factory"];
+bool otherMode = args.Any(a => a.StartsWith("--") && a != "--env" && !lab5Flags.Contains(a))
+                 || args.Any(a => !a.StartsWith("--"));
+if (!otherMode)
+    return RunStore(args);
 
 // Лабораторна 4: доменна модель.
 if (args.Contains("--domain"))
@@ -25,6 +36,7 @@ if (args.Contains("--status"))
 if (args.Contains("--catalog"))
     return RunCatalog(args.FirstOrDefault(a => !a.StartsWith("--")) ?? Path.Combine("data", "catalog.csv"));
 
+// Лабораторна 3: імпорт (--import [шлях], --batches [шлях] або просто шлях до файлу).
 bool batches = args.Contains("--batches");
 string[] paths = args.Where(a => !a.StartsWith("--")).ToArray();
 string path = paths.Length > 0
@@ -59,6 +71,92 @@ else
 }
 
 return 0;
+
+// ===== Лабораторна 5: composition root + сценарій =====
+static int RunStore(string[] args)
+{
+    // Composition root: ЄДИНЕ місце, де з'являються конкретні класи сховищ.
+    ICatalogStore store;
+    if (args.Contains("--factory"))
+    {
+        store = StoreFactory.Create(args);                    // дод. завдання 3: те саме через фабрику
+    }
+    else
+    {
+        bool useFile = args.Contains("--file");
+        string dataPath = Path.Combine(AppContext.BaseDirectory, "data", "catalog.json");
+        store = useFile
+            ? new FileCatalogStore(dataPath)
+            : new InMemoryCatalogStore(SampleData.Products());
+        if (args.Contains("--cache"))
+            store = new CachingCatalogStore(store);           // дод. завдання 1: декоратор
+    }
+    var service = new CatalogService(store);
+
+    Console.WriteLine($"Сховище: {Describe(store)}");
+    try
+    {
+        int before = service.All().Count;
+        Console.WriteLine($"Записів на старті: {before}");
+
+        // 1. Додати
+        Product created = service.Add("EL-1101", "Кабель UTP cat6", "м", 14.20m, 50, "Електрика");
+        Console.WriteLine($"Додано:     {created}");
+        // 2. Змінити: прихід, видача, нова ціна
+        service.Receive(created.Id, 25);
+        service.Issue(created.Id, 30);
+        service.ChangePrice(created.Id, 15.60m);
+        Console.WriteLine($"Змінено:    {service.Find(created.Id)}  (прихід +25, видача -30, нова ціна)");
+        // 3. Показати список
+        Console.WriteLine($"Список ({service.All().Count}):");
+        foreach (Product p in service.All())
+            Console.WriteLine($"  {p.Id,-9} {p.Sku,-8} {p.Name,-24} {p.Quantity,5} {p.Unit,-5} {p.Price,9:F2} грн");
+        // 4. Знайти за id
+        Console.WriteLine($"Пошук P-007: {service.Find("P-007")?.ToString() ?? "не знайдено"}");
+        Console.WriteLine($"Пошук X-404: {service.Find("X-404")?.ToString() ?? "не знайдено"}");
+        // Дод. завдання 2: пошук з довільною умовою Func<Product, bool>
+        IReadOnlyList<Product> low = service.Find(p => p.Quantity < 10);
+        Console.WriteLine($"Залишок < 10: {(low.Count == 0 ? "—" : string.Join(", ", low.Select(p => $"{p.Sku} ({p.Quantity})")))}");
+
+        // Сценарій відмови: виняток перехоплено, користувач бачить зрозумілий текст.
+        Console.WriteLine("Сценарій відмови:");
+        TryStore("дубль id", () => service.Add("EL-1102", "Кабель UTP cat5e", "м", 11m, id: created.Id));
+        TryStore("прихід для неіснуючого id", () => service.Receive("X-404", 10));
+        TryStore("видача понад залишок", () => service.Issue(created.Id, 1000));
+
+        if (store is CachingCatalogStore cache)
+            Console.WriteLine($"Кеш: влучань {cache.Hits}, звернень до {cache.InnerName}: {cache.Misses}");
+        if (store is FileCatalogStore file)
+            Console.WriteLine($"Файл: {file.FilePath}");
+        return 0;
+    }
+    catch (JsonException ex)
+    {
+        Console.WriteLine($"Помилка: файл сховища пошкоджений або в старому форматі ({ex.Message}). Видаліть data/catalog.json.");
+        return 1;
+    }
+    catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
+    {
+        Console.WriteLine($"Помилка: {ex.Message}");
+        return 1;
+    }
+}
+
+static string Describe(ICatalogStore store) =>
+    store is CachingCatalogStore c ? $"{store.GetType().Name} -> {c.InnerName}" : store.GetType().Name;
+
+static void TryStore(string title, Action action)
+{
+    try
+    {
+        action();
+        Console.WriteLine($"  {title}: операція НЕ відхилена!");
+    }
+    catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
+    {
+        Console.WriteLine($"  {title}: помилка — {ex.Message}");
+    }
+}
 
 // Додаткове завдання 2: різнорідний файл (P — товари, B — партії).
 static int RunCatalog(string path)
